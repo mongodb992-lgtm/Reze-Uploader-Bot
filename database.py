@@ -20,9 +20,9 @@ MAX_PART_SIZE_BYTES = 350 * 1024
 DEFAULT_POST_TEMPLATE = (
     "<blockquote><b>{title} ({season})</b></blockquote>\n"
     "╭───────────────────\n"
-    "➥ <b>Episode:</b> {episode}{part}\n"
-    "➥ <b>Language:</b> {audio} (Official)\n"
-    "➥ <b>Quality:</b> {quality}\n"
+    "➥ <b>Episode: {episode}{part}</b>\n"
+    "➥ <b>Language: Hindi (Official)</b>\n"
+    "➥ <b>Quality: {quality}</b>\n"
     "╰───────────────────\n"
     "<blockquote><b>‣ Power By: {tag}</b></blockquote>"
 )
