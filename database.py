@@ -18,14 +18,13 @@ INDEX_HEADER = "DATABASE_FILE_INDEX_V2\n"
 MAX_PART_SIZE_BYTES = 350 * 1024
 
 DEFAULT_POST_TEMPLATE = (
-    "<blockquote><b>➲ {title} ({season})</b></blockquote>\n"
-    "╭─────────────────────────\n"
-    "◈ <b>Episode:</b> {episode}{part}\n"
-    "◈ <b>Audio:</b> {audio}\n"
-    "◈ <b>Quality:</b> {quality}\n"
-    "◈ <b>Genres:</b> {genres}\n"
-    "╰─────────────────────────\n"
-    "<blockquote><b>• Main Channel : 『{tag}』</b></blockquote>"
+    "<blockquote><b>{title} ({season})</b></blockquote>\n"
+    "╭───────────────────\n"
+    "➥ <b>Episode:</b> {episode}{part}\n"
+    "➥ <b>Language:</b> {audio} (Official)\n"
+    "➥ <b>Quality:</b> {quality}\n"
+    "╰───────────────────\n"
+    "<blockquote><b>‣ Power By: {tag}</b></blockquote>"
 )
 
 # Video caption template used when caption_mode = "custom" (set with /set_video_caption)
