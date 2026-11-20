@@ -62,7 +62,7 @@ class Config:
     # =========================================================================
     
     # File rename hone ke baad last me jo tera default tag lagega (Isse bot se /set_tag se bhi badal sakta hai)
-    DEFAULT_TAG = os.getenv("DEFAULT_TAG", "@FlyTon_Anime")
+    DEFAULT_TAG = os.getenv("DEFAULT_TAG", "@Reze_Anime_Hindi")
     
     # Target channel me video daalte waqt caption kaisa rakhna hai:
     # "clean" = Rename bot ka kachra caption hata kar sirf saaf file name likhega
