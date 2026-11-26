@@ -8,6 +8,7 @@ from database import db
 from storage import store
 from worker import worker
 from commands import register_all_handlers
+from rename_flow import RENAME_FLOW_BUILD
 
 
 # =========================================================================
@@ -135,6 +136,7 @@ async def main():
     # Step 6: Saare Admin Commands (/add_anime, /add_leech, /add_rename) register karo
     register_all_handlers(bot_app, user_app)
     print("[Startup] All Commands & Source Channel Watchers Registered!")
+    print(f"[Startup] Rename flow build: {RENAME_FLOW_BUILD}")
 
     # Step 7: Background Queue & Auto-Reply Worker chalu karo
     await worker.start_worker(user_app, bot_app)
@@ -150,6 +152,7 @@ async def main():
             f"⚡ **Loaded Leech Groups:** `{len(db.get_leech_list())}`\n"
             f"🛠 **Loaded Rename Bots:** `{len(db.get_rename_list())}`\n"
             f"🎬 **Rename Output (Document/Video):** `{db.get_rename_output()}`\n"
+            f"🧩 **Build:** `{RENAME_FLOW_BUILD}`\n"
             f"🗄 **Database:** `{db.loaded_from}`"
             + (f" • MongoDB `{sum(1 for n in store.status() if n['ok'])}/{len(store.status())}`" if store.configured else "")
             + "\n\n"
