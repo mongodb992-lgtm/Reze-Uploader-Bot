@@ -35,6 +35,10 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Iterable, List, Optional, Sequence, Set, Tuple
 
+# Shown in the start-up message and in every "rename failed" alert, so it is always clear WHICH code is running
+# (a bot that was not redeployed shows no build line at all).
+RENAME_FLOW_BUILD = "rename-flow 2026-11-26.1"
+
 # =============================================================================
 # 1. OUTPUT MODE  (what the userbot taps on "Choose the output format")
 # =============================================================================
