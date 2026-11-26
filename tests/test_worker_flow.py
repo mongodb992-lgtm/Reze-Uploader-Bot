@@ -251,6 +251,48 @@ class FourGbFlow(FlowCase):
         self.assertNotIn(900, [t[1] for t in self.app.tap_log])
         self.assertPerfect(chat, ["video", "tap:rename", f"text:{NAME}", "tap:video"])
 
+    def after_each_copy(self, deliver):
+        """Right after every file the userbot copies into the bot chat, `deliver(chat_message_sent)` runs - used to let
+        an OLD message of that chat arrive at the moment a new episode has just been sent."""
+        app = self.connect()
+        real_copy = app.copy_message
+
+        async def copy(chat_id, from_chat_id, message_id, **kwargs):
+            sent = await real_copy(chat_id, from_chat_id, message_id, **kwargs)
+            deliver(sent)
+            return sent
+
+        app.copy_message = copy
+
+    async def test_a_late_file_of_an_earlier_episode_is_not_taken_for_this_one(self):
+        # the renamed file of episode 1 reaches us AGAIN (a repeated update, or a slow bot that answers a task that
+        # already timed out) just after episode 2 went out: it must not be mistaken for episode 2's result
+        chat = self.add_bot(four())
+        first = await self.rename(new_name="[S01E01] A [720p].mkv", source_id=5)
+        self.assertVideo(first)
+
+        self.after_each_copy(lambda sent: chat.spawn(chat._deliver(first)))
+        second = await self.rename(new_name="[S01E02] A [720p].mkv", source_id=6)
+
+        self.assertVideo(second)
+        self.assertEqual(second.video.file_name, "[S01E02] A [720p].mkv")
+        self.assertGreater(second.id, first.id)
+        self.assertPerfect(chat, [
+            "video", "tap:rename", "text:[S01E01] A [720p].mkv", "tap:video",
+            "video", "tap:rename", "text:[S01E02] A [720p].mkv", "tap:video",
+        ])
+
+    async def test_an_old_error_message_does_not_send_this_episode_to_the_next_bot(self):
+        chat = self.add_bot(four())
+        old_error = lambda sent: chat.spawn(chat._deliver(                      # noqa: E731
+            ft.FakeMsg(sent.id - 1, chat.chat_id, text="❌ Error: daily limit reached", from_user=chat.bot_user)))
+        self.after_each_copy(old_error)
+        diag = {}
+        result = await self.rename(diag=diag)
+        self.assertVideo(result)
+        self.assertEqual(diag, {})
+        self.assertPerfect(chat, ["video", "tap:rename", f"text:{NAME}", "tap:video"])
+
     async def test_two_episodes_one_after_another_on_the_same_bot(self):
         chat = self.add_bot(four())
         first = await self.rename(new_name="[S01E01] A [720p].mkv", source_id=5)
