@@ -1,129 +1,192 @@
-# 🎬 Rename Flow Guide — Reze Uploader Bot
+# 🎬 रीनेम फ़्लो गाइड — Reze Uploader Bot
 
-Ye guide batata hai ki button-wale Rename Bots (jaise **4gb Rename Bot**, **Tanjiro | AutoRename**) ke saath
-bot ab kya karta hai, use kaise set karna hai, aur kuch atke to kahan dekhna hai.
-
----
-
-## ⚡ Quick start (2 minute)
-
-```text
-/add_rename @4gb_Rename_Bot DIRECT      ← button-wale bot ke liye (DIRECT likhna kaafi hai)
-/rename_mode video                      ← ya:  /rename_mode document
-/rename_list                            ← check: bot save hua ya nahi
-```
-
-Bas. Ab 2nd ID (userbot) har video ke liye ye sab **khud** karta hai:
-
-```text
-1. Video rename bot ko bhejta hai
-2. "File ready" card aata hai          →  ✏️ Rename  button dabata hai
-3. Bot: "Send the new filename"        →  naya naam bhejta hai  (sirf EK baar)
-4. "Choose the output format" aata hai →  📄 Document  ya  🎬 Video  dabata hai  (tera mode)
-5. Renamed file wapas aati hai         →  bot use aage channel / post tak le jaata hai
-```
+यह गाइड बताती है कि बटन वाले Rename Bot (जैसे **4gb Rename Bot** और **Tanjiro | AutoRename**) के साथ आपका बॉट
+अब क्या-क्या अपने-आप करता है, इसे कैसे सेट करें, और कहीं अटक जाए तो कहाँ देखें।
 
 ---
 
-## 🎬 Document ya Video? (naya "mode")
+## ⚡ जल्दी शुरू करें (2 मिनट)
 
-Rename bot jab puchhe *"Choose the output format"*, userbot wahi button dabata hai jo tune mode me rakha hai.
-**Default = video.**
+```text
+/add_rename @4gb_Rename_Bot DIRECT      ← बटन वाले बॉट के लिए (सिर्फ़ DIRECT लिखना काफ़ी है)
+/rename_mode video                      ← या:  /rename_mode document
+/rename_list                            ← जाँच: बॉट सेव हुआ या नहीं
+```
 
-| Kaise badlein | Kya karna hai |
+बस इतना ही। इसके बाद दूसरी आईडी (यूज़रबॉट) हर वीडियो के लिए यह सब **अपने-आप** करती है:
+
+```text
+1. वीडियो रीनेम बॉट को भेजती है
+2. "File ready" कार्ड आता है                 →  ✏️ Rename बटन दबाती है
+3. बॉट कहता है "Send the new filename"       →  नया नाम भेजती है (सिर्फ़ एक बार)
+4. "Choose the output format" आता है         →  📄 Document या 🎬 Video दबाती है (आपके चुने मोड के अनुसार)
+5. रीनेम की हुई फ़ाइल वापस आती है            →  बॉट उसे आगे चैनल / पोस्ट तक पहुँचा देता है
+```
+
+---
+
+## 📡 चैनल में एपिसोड आते ही अपने-आप अपलोड (ऑटो) — और इस बार क्या ठीक हुआ
+
+पूरा रास्ता, बिना `/batch` दिए:
+
+```text
+सोर्स चैनल में एपिसोड आया
+  → "📥 NEW EPISODE ADDED TO QUEUE" अलर्ट                 (एपिसोड क़तार में गया)
+  → यूज़रबॉट फ़ाइल रीनेम बॉट को देता है                    (copy / forward)
+  → ऊपर वाला बटन फ़्लो: Rename → नाम → Document / Video
+  → रीनेम की हुई फ़ाइल आपके टारगेट चैनल में अपलोड       → "✅ EPISODE UPLOADED SUCCESSFULLY"
+```
+
+**जो समस्या थी:** `/batch` से पुराने एपिसोड ठीक अपलोड होते थे, पर चैनल में *अभी-अभी आई* पोस्ट पर
+"❌ RENAME FAILED IN ALL BOTS" आ जाता था और अलर्ट में वजह की कोई पंक्ति नहीं होती थी।
+
+**इस बार के बदलाव** (सब ऑटो रास्ते के लिए):
+
+| बदलाव | क्यों |
 |---|---|
-| Command | `/rename_mode video`  ·  `/rename_mode document` |
-| Panel | `/rename_mode` (bina value) → **Leech & Rename** panel khulta hai → **🎬 Video** / **📄 Document** |
-| Settings | Settings ke Queue/Gap/Retry wale page par **🎬 Rename Output** button (har tap par Video ⇄ Document) |
-| Default (env) | `DEFAULT_RENAME_OUTPUT=video` ya `document` |
+| **फ़ाइल रीनेम बॉट को देने की दोबारा कोशिश** — पहली बार फ़ेल हो तो 3 सेकंड, फिर 6, फिर 9 सेकंड रुककर, कुल 4 राउंड (हर राउंड में पहले copy, फिर forward) | टेलीग्राम को ताज़ा पोस्ट उपलब्ध कराने में एक-दो सेकंड लग सकते हैं; पहले एक ही बार कोशिश होती थी और बिना वजह बताए एपिसोड छूट जाता था। `/batch` की पोस्ट पुरानी होती हैं, इसलिए वहाँ यह दिक़्क़त नहीं दिखती थी |
+| **हर कोशिश के बीच सोर्स चैनल दोबारा "पहचाना" जाता है** | नए चालू हुए यूज़रबॉट को चैनल की जानकारी देर से मिले तो भी काम बन जाए |
+| **जो गड़बड़ी ठीक होने वाली नहीं, उस पर तुरंत रुकना** (जैसे सोर्स चैनल में *Restrict saving content* / फ़ॉरवर्ड बंद) | बेकार इंतज़ार नहीं; और अलर्ट में सीधे असली वजह लिखी आती है |
+| **FloodWait** (टेलीग्राम का "कुछ सेकंड रुको") को पूरा इंतज़ार करके आगे बढ़ना | पहले की तरह; अब अलर्ट में भी नाम से दिखता है |
+| **पुराने संदेश अनदेखे:** रीनेम बॉट की चैट में *भेजी गई फ़ाइल से पुराना* हर संदेश (पिछले एपिसोड की रीनेम हुई फ़ाइल, उसका दोहराया अपडेट, पुराना "limit reached" एरर) नए एपिसोड का नतीजा नहीं माना जाता | वरना देर से आई पुरानी फ़ाइल नए एपिसोड के नाम से अपलोड हो सकती थी — एक साथ कई क्वालिटी आने पर यह खतरा असली था |
+| **अलर्ट में असली वजह और बिल्ड** (नीचे देखें) | अब हर फ़ेल अलर्ट बताता है कि कहाँ और क्यों रुका, और कौन-सा कोड चल रहा है |
 
-- Mode database me save hota hai → restart ke baad bhi wahi rehta hai. Command sirf owner chala sakta hai.
-- **Video** = Telegram me video ki tarah (player wala preview). **Document** = file ke roop me (player wala preview nahi).
-- Final upload me wahi type rehta hai jo rename bot ne wapas bheja — isliye mode seedha channel wali post ka type tay karta hai.
-- Agar bot ne tera wala button diya hi nahi (sirf ek hi type offer kiya), to userbot doosra wala dabata hai — kaam rukta nahi.
+> फ़ेल हुए एपिसोड खोते नहीं: वे **Failed list** (`/failed`) में रहते हैं और **🔁 Retry All** से दोबारा लग जाते हैं।
+> चाहें तो **Settings → Upload पेज → 🔁 Retry** को `1x` या `2x` कर दें — तब फ़ेल एपिसोड कुछ देर बाद अपने-आप क़तार के आख़िर में फिर लगता है।
 
 ---
 
-## 🤖 Bot ke type
+## 🎬 Document या Video? (नया "मोड")
 
-| Bot ka type | `/add_rename` | Userbot kya karta hai |
+रीनेम बॉट जब *"Choose the output format"* पूछता है, तब यूज़रबॉट वही बटन दबाता है जो आपने मोड में चुना है।
+**डिफ़ॉल्ट: video।**
+
+| कैसे बदलें | क्या करना है |
+|---|---|
+| कमांड | `/rename_mode video`  ·  `/rename_mode document` |
+| पैनल | `/rename_mode` (बिना वैल्यू के) → **Leech & Rename** पैनल खुलता है → **🎬 Video** / **📄 Document** |
+| सेटिंग्स | Settings में Queue / Gap / Retry वाले पेज पर **🎬 Rename Output** बटन (हर बार दबाने पर Video ⇄ Document बदलता है) |
+| डिफ़ॉल्ट (env) | `DEFAULT_RENAME_OUTPUT=video` या `document` |
+
+- मोड डेटाबेस में सेव होता है, इसलिए रीस्टार्ट के बाद भी वही रहता है। यह कमांड सिर्फ़ ओनर चला सकता है।
+- **Video** = टेलीग्राम में वीडियो की तरह (प्लेयर वाला प्रीव्यू)। **Document** = फ़ाइल के रूप में (प्लेयर वाला प्रीव्यू नहीं)।
+- अंतिम अपलोड में वही प्रकार रहता है जो रीनेम बॉट ने लौटाया, इसलिए मोड सीधे चैनल की पोस्ट का प्रकार तय करता है।
+- अगर बॉट ने आपका चुना हुआ बटन दिया ही नहीं (सिर्फ़ एक ही प्रकार दिखाया), तो दूसरा वाला दबा दिया जाता है — काम रुकता नहीं।
+
+---
+
+## 🤖 बॉट के प्रकार
+
+| बॉट का प्रकार | `/add_rename` | यूज़रबॉट क्या करता है |
 |---|---|---|
-| **Button-wale** (File ready → Rename → naam → Document/Video) | `/add_rename @Bot DIRECT` | Poora flow upar wala (Rename tap, naam, Document/Video tap) |
-| **Command-wale** (`/rename naya_naam` reply karke) | `/add_rename @Bot /rename` | Naam command me jaata hai; baad me sirf Document/Video tap |
-| **Leech groups** | `/add_leech @Group /leech -n` | Jab leech bot "Choose output format" puchhe, wahi mode tap hota hai |
+| **बटन वाले** (File ready → Rename → नाम → Document/Video) | `/add_rename @Bot DIRECT` | ऊपर वाला पूरा फ़्लो: Rename दबाना, नाम भेजना, Document/Video दबाना |
+| **कमांड वाले** (वीडियो पर रिप्लाई करके `/rename नया_नाम`) | `/add_rename @Bot /rename` | नाम कमांड के साथ ही जाता है; उसके बाद सिर्फ़ Document/Video दबाता है |
+| **Leech ग्रुप** | `/add_leech @Group /leech -n` | लीच बॉट "Choose output format" पूछे तो वही मोड दबता है |
 
-`DIRECT` ki jagah `BUTTONS`, `BUTTON`, `FLOW`, `AUTO` bhi chalta hai (matlab: koi `/command` mat bhejo).
-
----
-
-## 🛡 Bot ke saath kya-kya sambhalta hai
-
-- **Har button ek hi baar**: Telegram edits / duplicate updates bhejta hai — fir bhi naam ek baar jaata hai, button ek baar dabta hai.
-- **Naam kabhi dobara nahi**: network error aaye tab bhi naam dubara nahi bhejta (warna file do baar rename hoti).
-- **Purane cards ignore**: pichli video ke cards se aaj ki video confuse nahi hoti (parallel / sequential dono me).
-- **"Time's Up" (60 sec window)**: 4gb bot ka *Try Again* khud dabata hai (max 2 baar), phir flow shuru se ek baar; fir bhi na bane to agla rename bot.
-- **Fancy fonts / emoji / alag wording**: button **role** se pehchana jaata hai (Rename / Document / Video / Cancel / Try Again), file ke naam ke shabdon se nahi. "New name?", "Filename:", force-reply prompt — sab chalte hain.
-- **Preview-card wale bots**: jo bot file ko preview ki tarah card ke saath bhejte hain, unka card "renamed file" nahi samjha jaata.
-- **Progress posts** ("⏳ Processing… Join @channel") ko force-join ya error nahi samjhta; sachchi force-join wall / error par pehle jaisa behaviour.
-- **Network hiccup / FloodWait**: button tap 3 baar tak retry hota hai.
-- **Fail hone par alert** me ek line aati hai: `🔍 Last flow: …` (neeche dekho).
+`DIRECT` की जगह `BUTTONS`, `BUTTON`, `FLOW`, `AUTO` भी चलते हैं (मतलब: कोई `/command` न भेजें)।
 
 ---
 
-## 🔧 Settings (env / config.py)
+## 🛡 यह सब भी अपने-आप संभलता है
 
-| Variable | Default | Matlab |
+- **हर बटन सिर्फ़ एक बार**: टेलीग्राम कभी-कभी एडिट या दोहराए हुए अपडेट भेजता है — फिर भी नाम एक ही बार जाता है और बटन एक ही बार दबता है।
+- **नाम दोबारा कभी नहीं**: नेटवर्क में गड़बड़ी हो तब भी नाम दोबारा नहीं भेजा जाता (वरना फ़ाइल दो बार रीनेम होती)।
+- **पुराने कार्ड, पुरानी फ़ाइलें और पुराने एरर अनदेखे**: पिछले एपिसोड का कुछ भी आज के एपिसोड में नहीं घुसता — चाहे एपिसोड एक साथ चल रहे हों या एक-एक करके।
+- **"Time's Up" (60 सेकंड की सीमा)**: 4gb बॉट का *Try Again* अपने-आप दबता है (ज़्यादा से ज़्यादा 2 बार), फिर पूरा फ़्लो एक बार शुरू से चलता है; फिर भी न बने तो अगला रीनेम बॉट आज़माया जाता है।
+- **अलग फ़ॉन्ट / इमोजी / अलग शब्द**: बटन उसके **काम** से पहचाना जाता है (Rename / Document / Video / Cancel / Try Again), फ़ाइल के नाम के शब्दों से नहीं। "New name?", "Filename:" या force-reply वाला प्रॉम्प्ट — सब चलते हैं।
+- **प्रीव्यू-कार्ड वाले बॉट**: जो बॉट फ़ाइल को प्रीव्यू की तरह कार्ड के साथ भेजते हैं, उस कार्ड को "रीनेम हुई फ़ाइल" नहीं समझा जाता।
+- **प्रोग्रेस वाले संदेश** ("⏳ Processing… Join @channel") को न फ़ोर्स-जॉइन माना जाता है, न एरर। असली फ़ोर्स-जॉइन दीवार या एरर पर पहले जैसा ही बर्ताव रहता है।
+- **नेटवर्क की रुकावट / FloodWait**: बटन दबाने की कोशिश 3 बार तक दोहराई जाती है।
+- **फ़ेल होने पर अलर्ट** में `🔍 Details: …` और `🧩 Build: …` पंक्तियाँ आती हैं (नीचे देखें)।
+
+---
+
+## 🔧 सेटिंग्स (env / config.py)
+
+| वेरिएबल | डिफ़ॉल्ट | मतलब |
 |---|---|---|
-| `DEFAULT_RENAME_OUTPUT` | `video` | Pehli baar kaunsa button dabe (baad me `/rename_mode` se badal sakta hai) |
-| `FLOW_STEP_DELAY` | `1.5` | Har button tap se pehle kitne second ruke. Bot tez tap par ignore kare to `3` karo; `0` = turant |
-| `RENAME_TIMEOUT` | `240` | Ek rename bot par kitne second wait (4 min). **Badi files / slow bot** ho to `600` jaisa rakho |
+| `DEFAULT_RENAME_OUTPUT` | `video` | पहली बार कौन-सा बटन दबे (बाद में `/rename_mode` से बदल सकते हैं) |
+| `FLOW_STEP_DELAY` | `1.5` | हर बटन दबाने से पहले कितने सेकंड रुके। बॉट तेज़ी से दबाने पर अनदेखा करे तो `3` करें; `0` = तुरंत |
+| `RENAME_TIMEOUT` | `240` | एक रीनेम बॉट पर कितने सेकंड इंतज़ार (4 मिनट)। **बड़ी फ़ाइलों / धीमे बॉट** के लिए `600` जैसा रखें |
 
 ---
 
-## 🔍 Kuch atke to — "Last flow" kaise padhein
+## 🔍 कहीं अटके तो — फ़ेल अलर्ट कैसे पढ़ें
 
-Rename fail hone par alert me aisi line aati hai:
+रीनेम फ़ेल होने पर अलर्ट ऐसा दिखता है:
 
 ```text
-🔍 Last flow: tap '✏️ Rename' > send new name | waiting for the Document / Video card | last bot message: "Send the new filename"
+❌ RENAME FAILED IN ALL BOTS
+╭ 🎬 Anime: Solo Leveling
+├ 📂 File: [S01E05] Solo Leveling [720p] @Reze_Anime_Hindi.mkv
+├ ⚠️ Reason: All configured rename bots failed or timed out.
+├ 🔍 Details: @fourgb_rename_bot: could not send the file to the bot (copy: … CHAT_FORWARDS_RESTRICTED …)
+╰ 🧩 Build: rename-flow 2026-11-26.1
 ```
 
-Format: **kya kiya gaya** | **kiska intezaar tha** | **bot ka aakhri message**.
+### 🧩 Build — कौन-सा कोड चल रहा है
 
-| "waiting for …" | Matlab | Kya check karein |
+- बॉट चालू होते ही आपको जो *"Bot & Userbot Restarted Successfully"* संदेश आता है, उसमें भी `🧩 Build` पंक्ति है, और कंसोल में `[Startup] Rename flow build: …`।
+- **अगर अलर्ट में या स्टार्टअप संदेश में `Build` पंक्ति दिखती ही नहीं, तो सर्वर पर अभी पुराना कोड चल रहा है** — नई ज़िप डिप्लॉय करके बॉट रीस्टार्ट करें। (Koyeb / Render पर कोड बदलने के बाद नया डिप्लॉय ज़रूरी होता है।)
+
+### 🔍 Details — रुकने की वजह
+
+| Details में लिखा है | मतलब | क्या करें |
 |---|---|---|
-| the 'File ready' card with a Rename button | Bot ne card bheja hi nahi | Bot ka username (`/rename_list`), bot chalu hai?, force-join / limit message to nahi? |
-| the new-name prompt | Rename dab gaya, naam nahi maanga | Bot ka last message dekho — koi error / premium wall |
-| the Document / Video card | Naam chala gaya, format card nahi aaya | `FLOW_STEP_DELAY` badhao; bot ka last message dekho |
-| the renamed file | Format dab gaya, file wapas nahi aayi | Bot busy / badi file → `RENAME_TIMEOUT` badhao |
+| `no rename bot is configured` | कोई रीनेम बॉट जुड़ा ही नहीं है | `/add_rename @Bot DIRECT` चलाएँ, फिर `/rename_list` से जाँचें |
+| `could not send the file to the bot (… CHAT_FORWARDS_RESTRICTED …)` | सोर्स चैनल में *Restrict saving content* चालू है, इसलिए टेलीग्राम फ़ाइल को कॉपी / फ़ॉरवर्ड करने ही नहीं देता | चैनल के एडमिन से वह सेटिंग बंद करवाएँ (यह कोड से नहीं बदली जा सकती) |
+| `could not send the file to the bot (… MEDIA_EMPTY / MESSAGE_ID_INVALID …)` | बॉट 4 राउंड कोशिश कर चुका, फिर भी पोस्ट उपलब्ध नहीं हुई (हट गई, या टेलीग्राम में देर) | Failed list से **🔁 Retry All**, या Settings में **🔁 Retry** `1x` / `2x` |
+| `could not send the file to the bot (… PEER_ID_INVALID / CHANNEL_INVALID …)` | यूज़रबॉट इस चैनल को पहचान नहीं पा रहा | देखें कि यूज़रबॉट वाली आईडी चैनल में जुड़ी है; ज़रूरत हो तो `/add_anime` दोबारा |
+| `could not send the file to the bot (… USER_IS_BLOCKED / CHAT_WRITE_FORBIDDEN …)` | रीनेम बॉट ने यूज़रबॉट को ब्लॉक किया है, या ब्लॉक हुआ है | यूज़रबॉट वाली आईडी से रीनेम बॉट को Unblock करके `/start` भेजें |
+| `Telegram flood wait of Ns` / `FloodWait` | टेलीग्राम ने N सेकंड रुकने को कहा | बॉट इतना रुकता है; बार-बार दिखे तो Settings में Gap (cooldown) बढ़ाएँ |
+| `error SomeError: …` | कोई अनपेक्षित गड़बड़ी | वह पूरी पंक्ति भेज दें |
+| `waiting for …` / `last bot message: …` | बटन वाला फ़्लो बीच में अटका | नीचे की सारणी देखें |
 
-Console log me bhi dikhta hai:
-`[Rename Flow | @Bot] tap '✏️ Rename'` … `[Rename Success | …] returned the renamed file! (flow: tap '🎬 Video')`
+बटन वाले फ़्लो की पंक्ति का ढाँचा है: **क्या किया गया** | **किसका इंतज़ार था** | **बॉट का आख़िरी संदेश**, जैसे:
+
+```text
+🔍 Details: @fourgb_rename_bot: tap '✏️ Rename' > send new name | waiting for the Document / Video card | last bot message: "Send the new filename"
+```
+
+| "waiting for …" | मतलब | क्या जाँचें |
+|---|---|---|
+| the 'File ready' card with a Rename button | बॉट ने कार्ड भेजा ही नहीं | बॉट का यूज़रनेम (`/rename_list`), बॉट चालू है या नहीं, फ़ोर्स-जॉइन या लिमिट का संदेश तो नहीं |
+| the new-name prompt | Rename दब गया, पर बॉट ने नाम नहीं माँगा | बॉट का आख़िरी संदेश देखें — कोई एरर या प्रीमियम की दीवार |
+| the Document / Video card | नाम चला गया, पर फ़ॉर्मैट वाला कार्ड नहीं आया | `FLOW_STEP_DELAY` बढ़ाएँ; बॉट का आख़िरी संदेश देखें |
+| the renamed file | फ़ॉर्मैट दब गया, पर फ़ाइल वापस नहीं आई | बॉट व्यस्त है या फ़ाइल बड़ी है → `RENAME_TIMEOUT` बढ़ाएँ |
+
+कंसोल लॉग में भी यही दिखता है:
+`[Copy/Forward Retry] Chat …: … - trying again (2/4)` · `[Rename Flow | @Bot] tap '✏️ Rename'` · `[Rename Success | …] returned the renamed file! (flow: tap '🎬 Video')`
 
 ---
 
-## 🧪 Tests
+## 🧪 टेस्ट
 
-Tests me asli Telegram nahi lagta — fake rename bots hain (4gb jaisa flow, edit-style bot, duplicate updates,
-slow answers, Time's Up, command bot, force-join wall, parallel episodes, etc.).
+टेस्ट में असली टेलीग्राम इस्तेमाल नहीं होता — नक़ली रीनेम बॉट हैं (4gb जैसा फ़्लो, एडिट करने वाला बॉट, दोहराए गए अपडेट,
+धीमे जवाब, Time's Up, कमांड वाला बॉट, फ़ोर्स-जॉइन दीवार, एक साथ कई एपिसोड आदि)। नई फ़ाइल `tests/test_auto_path.py` पूरा
+ऑटो रास्ता चलाती है: **चैनल पोस्ट → क़तार → रीनेम (बटन) → अपलोड**, और यह भी जाँचती है कि हर फ़ेल अलर्ट में असली वजह लिखी आए,
+ताज़ा पोस्ट पर दोबारा कोशिश हो, और पुराने संदेश नए एपिसोड में न घुसें।
 
 ```bash
 pip install pytest
-python -m pytest tests -q          # ya:  python -m unittest discover -s tests
+python -m pytest tests -q          # या:  python -m unittest discover -s tests
 ```
 
 ---
 
-## 📁 Kaun si files badli
+## 📁 कौन-सी फ़ाइलें बदलीं
 
-- **Naya:** `rename_flow.py` (flow ka dimaag), `tests/` (4 files), `RENAME_FLOW_GUIDE.md`
-- **Badla:** `worker.py`, `config.py`, `database.py`, `pro_commands.py`, `commands.py`, `main.py`
-- **Same:** `assets.py`, `buttons.py`, `parser.py`, `requirements.txt`, `storage.py`, `ui.py` — koi nayi library nahi chahiye.
+- **नई:** `rename_flow.py` (फ़्लो का दिमाग़), `tests/` (5 फ़ाइलें), `RENAME_FLOW_GUIDE.md`
+- **बदली:** `worker.py`, `config.py`, `database.py`, `pro_commands.py`, `commands.py`, `main.py`
+- **वैसी की वैसी:** `assets.py`, `buttons.py`, `parser.py`, `requirements.txt`, `storage.py`, `ui.py` — कोई नई लाइब्रेरी नहीं चाहिए।
 
 ---
 
-## ✅ Pehli baar chalane ka tareeka
+## ✅ पहली बार चलाने का तरीका
 
-Real Telegram par sabse pehle **ek chhoti video / ek episode** chalao aur console me `[Rename Flow | …]` lines dekho.
-Har rename bot ke apne words alag ho sakte hain — agar kisi bot par atke, to `🔍 Last flow:` wali line (aur bot ka
-aakhri message) bhejo; usi se turant pata chal jaata hai ki kaunsa step miss hua.
+टेस्ट नक़ली टेलीग्राम पर चले हैं, इसलिए असली टेलीग्राम पर सबसे पहले **नई ज़िप डिप्लॉय करके रीस्टार्ट करें**, स्टार्टअप संदेश में
+`🧩 Build: rename-flow 2026-11-26.1` देखें, फिर सोर्स चैनल में **एक एपिसोड** आने दें और कंसोल में
+`[Parallel Queue Added]`, `[Copy/Forward …]` और `[Rename Flow | …]` वाली पंक्तियाँ देखें।
+
+अगर फिर भी "RENAME FAILED" आए, तो उस अलर्ट की `🔍 Details:` और `🧩 Build:` वाली पंक्तियाँ भेज दें — उन्हीं से तुरंत पता चल जाता
+है कि फ़ाइल रीनेम बॉट तक पहुँची ही नहीं (और क्यों), या बटन वाले फ़्लो का कौन-सा चरण छूटा।
