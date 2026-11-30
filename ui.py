@@ -14,6 +14,10 @@ WHAT is inside every panel lives in pro_commands.py.
   * Settings -> Panel & Look: pictures Auto (banners) / Custom (your own photo) / Off (plain text).
   * Telegram cannot turn a text message into a photo, so in that case the old message is replaced by a new one.
   * Nothing in here can crash the bot: if a picture fails the panel is shown as plain text.
+  * A panel is NEVER deleted because of a temporary problem (network, Telegram busy, FloodWait): that raises PanelBusy
+    and the old panel stays. When a message really cannot be edited, the new panel is sent FIRST, the old one removed after.
+  * NEW DESIGN (fancy.py, Settings -> Panel & Look -> New Design): every panel gets a title box on top and an italic
+    "Tap a button below ..." hint as the last line of its last box; the small-caps text itself is made by fancy.py.
 """
 import asyncio
 import hashlib
@@ -27,6 +31,7 @@ from pyrogram.enums import ParseMode
 from pyrogram.errors import FloodWait
 from pyrogram.types import InlineKeyboardMarkup, InputMediaPhoto
 
+import fancy
 from buttons import NATIVE_COLORS, make_button
 from database import db
 
@@ -91,15 +96,85 @@ TITLES = {
 }
 
 
-def titled(banner: str, text):
-    """Adds the panel title as the first block (only used when the banner picture is not shown)."""
+# Italic hint line at the end of the last box of a panel (new design only) - written for panels that have buttons
+HINTS = {
+    "home": "Tap a button below to open a section!", "status": "Tap a button below to refresh or go back!",
+    "anime": "Tap an anime or a button below to manage it!", "post": "Tap a button below to edit your channel post!",
+    "sticker": "Tap a button below to change the stickers!", "leech": "Tap a button below to set up leech & rename!",
+    "filters": "Tap a button below to change filters & tags!", "queue": "Tap a button below to manage the queue!",
+    "settings": "Tap a button below to change a setting!", "database": "Tap a button below to back up or restore!",
+    "tools": "Tap a button below to run a tool!", "help": "Tap a topic below to read more!",
+}
+_BQ_END = "</blockquote>"
+
+
+def _fancy_on() -> bool:
+    """Is the new design (boxes + small caps) switched on?  (Settings -> Panel & Look -> New Design)"""
+    try:
+        return bool(db.get_fancy_ui())
+    except Exception:
+        return False
+
+
+def title_block(banner: str) -> str:
+    """The title box of a panel ('' when the panel has no title). In the new design the title is Title Case: the
+    small-caps look ('Cᴏɴᴛʀᴏʟ Cᴇɴᴛᴇʀ') is made by fancy.py on the way out."""
     title = TITLES.get(banner)
     if not title:
+        return ""
+    if _fancy_on():
+        title = title.title()
+    return f"<blockquote><b>{html.escape(title)}</b></blockquote>"
+
+
+def titled(banner: str, text):
+    """Adds the panel title as the first block (used when the banner picture is not shown)."""
+    head = title_block(banner)
+    if not head:
         return text
-    head = f"<blockquote><b>{html.escape(title)}</b></blockquote>"
     if isinstance(text, str):
         return head + "\n" + text
     return [head] + [b for b in text if b]
+
+
+def _has_buttons(markup) -> bool:
+    rows = getattr(markup, "inline_keyboard", None)
+    return bool(rows) and any(rows)
+
+
+def _add_hint(body: str, line: str) -> str:
+    """The hint becomes the last line of the last box (like 'Tap an episode button below to download it!')."""
+    body = (body or "").rstrip()
+    if not body:
+        return bq(line)
+    if body.endswith(_BQ_END):
+        return body[:-len(_BQ_END)] + "\n" + line + _BQ_END
+    return body + "\n" + line
+
+
+def compose(banner: str, text, limit: int, title: bool = True, markup=None) -> str:
+    """
+    The final text of a panel:  [title box] + blocks (+ italic hint in the last box), fitted into `limit`.
+    The title and the hint are added AFTER fitting (their size is reserved first), so they are never the part that is cut.
+    """
+    head = title_block(banner) if title else ""
+    hint = HINTS.get(banner) if (_fancy_on() and _has_buttons(markup)) else ""
+    line = f"<i>{html.escape(hint)}</i>" if hint else ""
+    reserve = (vis_len(head) + 1 if head else 0) + (vis_len(line) + 1 if line else 0)
+    body = fit_blocks(text, max(120, limit - reserve))
+    if line:
+        body = _add_hint(body, line)
+    return f"{head}\n{body}" if head else body
+
+
+def _boxed(text: str) -> str:
+    """New design: a reply that has no box yet is put into one. Texts that already contain boxes / code blocks stay as they are."""
+    if not isinstance(text, str) or not text.strip():
+        return text
+    low = text.lower()
+    if "<blockquote" in low or "<pre" in low or fancy.RAW_START in text:    # raw() = a faithful copy of a channel post
+        return text
+    return bq(text.strip())
 
 
 def short(text, n: int = 28) -> str:
@@ -214,15 +289,29 @@ def nopreview(func) -> dict:
     return extra
 
 
+def _plain(markup: str) -> str:
+    """HTML -> plain text (last resort when Telegram refuses the formatting)."""
+    return html.unescape(_TAG.sub("", markup or ""))
+
+
 async def reply(message, text: str, markup=None):
-    """Plain HTML reply (no link preview)."""
-    try:
-        return await message.reply_text(
-            fit_blocks(text, TEXT_LIMIT), reply_markup=markup, parse_mode=ParseMode.HTML, **nopreview(message.reply_text)
-        )
-    except Exception as e:
-        print(f"[UI Reply Warning] {e}")
-        return None
+    """HTML reply (no link preview). If Telegram refuses the formatting it is sent as plain text, so you always get an answer."""
+    body = fit_blocks(text, TEXT_LIMIT)
+    if _fancy_on():
+        body = _boxed(body)
+    for use_html in (True, False):
+        try:
+            return await _flood(lambda: message.reply_text(
+                body if use_html else _plain(body), reply_markup=markup,
+                parse_mode=ParseMode.HTML if use_html else ParseMode.DISABLED, **nopreview(message.reply_text)))
+        except PanelBusy as e:
+            print(f"[UI Reply Warning] Telegram asks to wait {e.seconds}s - reply not sent")
+            return None
+        except Exception as e:
+            print(f"[UI Reply Warning] {e}")
+            if _is_transient(e):
+                return None
+    return None
 
 
 # =============================================================================
@@ -325,13 +414,61 @@ def _markup(markup):
     return markup if isinstance(markup, InlineKeyboardMarkup) or markup is None else InlineKeyboardMarkup(markup)
 
 
+FLOOD_RETRY_MAX = 6     # seconds: a FloodWait up to this long is waited out once, a longer one is reported (PanelBusy)
+
+# Words in an error that mean "temporary" (network down, Telegram overloaded, flood limit) - the message itself is fine
+_TRANSIENT = ("TIMEOUT", "TIMED_OUT", "INTERNAL", "RPC_CALL_FAIL", "RPC_MCGET_FAIL", "SERVER_ERROR", "BAD_GATEWAY",
+              "SERVICE_UNAVAILABLE", "CONNECTION", "NETWORK", "WORKER_BUSY", "TOO_MANY_REQUESTS", "FLOOD")
+
+
+class PanelBusy(Exception):
+    """
+    Telegram is rate-limiting or timing out right now. The panel on the screen was NOT touched (and is never deleted
+    for this reason) - the tap handler turns it into a small "wait a moment" toast.
+    """
+
+    def __init__(self, seconds: int = 0, reason: str = ""):
+        super().__init__(reason or f"Telegram is busy ({int(seconds or 0)}s)")
+        self.seconds = int(seconds or 0)
+        self.reason = reason
+
+
+def _flood_seconds(exc) -> int:
+    try:
+        value = int(getattr(exc, "value", 0) or 0)
+    except (TypeError, ValueError):
+        value = 0
+    return value if value > 0 else 3
+
+
+def _not_modified(exc) -> bool:
+    return "MESSAGE_NOT_MODIFIED" in (type(exc).__name__ + " " + str(exc)).upper().replace(" ", "_")
+
+
+def _is_transient(exc) -> bool:
+    """A temporary problem (network / Telegram overloaded / flood): do NOT throw the old panel away because of it."""
+    if isinstance(exc, (PanelBusy, FloodWait, asyncio.TimeoutError, TimeoutError, ConnectionError)):
+        return True
+    label = (type(exc).__name__ + " " + str(exc)).upper().replace(" ", "_")
+    return any(word in label for word in _TRANSIENT)
+
+
 async def _flood(coro_fn):
-    """Runs coro_fn() and retries once after a (short) FloodWait."""
+    """
+    Runs coro_fn(). A short FloodWait is waited out once; a long one raises PanelBusy at once - a button tap must never
+    sleep for 20 seconds with its spinner turning (that is what made buttons look dead).
+    """
     try:
         return await coro_fn()
     except FloodWait as e:
-        await asyncio.sleep(min(int(getattr(e, "value", 3) or 3), 20))
+        wait = _flood_seconds(e)
+        if wait > FLOOD_RETRY_MAX:
+            raise PanelBusy(wait, "FloodWait") from e
+    await asyncio.sleep(wait + 0.5)
+    try:
         return await coro_fn()
+    except FloodWait as e:
+        raise PanelBusy(_flood_seconds(e), "FloodWait") from e
 
 
 async def _delete(client, msg):
@@ -341,11 +478,40 @@ async def _delete(client, msg):
         pass
 
 
-def _caption(pic, banner, text) -> str:
-    """Caption of a photo panel. A custom photo has no title on it, so the title is written into the caption."""
-    if pic is not None and str(pic.key).startswith("custom:"):
-        text = titled(banner, text)
-    return fit_blocks(text, CAPTION_LIMIT)
+def _caption(pic, banner, text, markup=None) -> str:
+    """
+    Caption of a photo panel. A custom photo has no title on it, so the title is written into the caption.
+    In the new design the title box is always there (together with the hint line), like in the model design.
+    """
+    show_title = pic is not None and (str(pic.key).startswith("custom:") or _fancy_on())
+    return compose(banner, text, CAPTION_LIMIT, title=show_title, markup=markup)
+
+
+async def _send_text(client, chat_id, banner, text, markup):
+    """
+    Sends the panel as a text message. If Telegram refuses the formatting or the buttons it is sent plain
+    (and finally without buttons), so the owner always gets an answer instead of silence.
+    """
+    body = compose(banner, text, TEXT_LIMIT, title=True, markup=markup)
+    attempts = (
+        (body, ParseMode.HTML, markup),
+        (_plain(body), ParseMode.DISABLED, markup),
+        (_plain(body), ParseMode.DISABLED, None),
+    )
+    last = None
+    for out_text, mode, kb in attempts:
+        try:
+            return await _flood(lambda: client.send_message(
+                chat_id, out_text, reply_markup=kb, parse_mode=mode, **nopreview(client.send_message)))
+        except PanelBusy as e:
+            print(f"[UI Warning] panel not sent: Telegram asks to wait {e.seconds}s")
+            return None
+        except Exception as e:
+            last = e
+            if _is_transient(e):
+                break           # the network / Telegram is the problem, not the formatting: plain text will not help
+    print(f"[UI Error] panel could not be sent: {last}")
+    return None
 
 
 async def send(client, chat_id, panel):
@@ -355,13 +521,16 @@ async def send(client, chat_id, panel):
     pic = _pic_for(client, banner)
     tries = 0
     while pic is not None and tries < 2:
-        caption = _caption(pic, banner, text)
+        caption = _caption(pic, banner, text, markup)
         cur = pic
         try:
             msg = await _flood(lambda: client.send_photo(
                 chat_id, cur.media(), caption=caption, parse_mode=ParseMode.HTML, reply_markup=markup))
             _learn(msg, cur)
             return msg
+        except PanelBusy as e:
+            print(f"[UI Warning] panel not sent: Telegram asks to wait {e.seconds}s")
+            return None
         except Exception as e:
             tries += 1
             if cur.value:   # a cached / custom file_id was refused -> upload the banner itself
@@ -371,20 +540,27 @@ async def send(client, chat_id, panel):
                 continue
             print(f"[UI Warning] picture panel failed, using text: {e}")
             break
-    try:
-        return await _flood(lambda: client.send_message(
-            chat_id, fit_blocks(titled(banner, text), TEXT_LIMIT), reply_markup=markup, parse_mode=ParseMode.HTML,
-            **nopreview(client.send_message)))
-    except Exception as e:
-        print(f"[UI Error] panel could not be sent: {e}")
-        return None
+    return await _send_text(client, chat_id, banner, text, markup)
+
+
+async def _replace(client, msg, panel):
+    """
+    Telegram cannot edit this message into the new panel (e.g. text -> photo, or the old message is gone).
+    The NEW panel is sent first and the old message is removed only after that worked - if sending fails the
+    old panel stays on the screen instead of leaving you with nothing.
+    """
+    new = await send(client, msg.chat.id, panel)
+    if new is not None:
+        await _delete(client, msg)
+    return new
 
 
 async def edit(client, msg, panel):
     """
     Turns an existing message into `panel`. Photo -> edited in place (caption / picture).
     Text -> replaced by a new photo message (Telegram cannot add a picture to a text message).
-    Returns the resulting Message (or None).
+    Returns the resulting Message (or None when it could not be shown).
+    Raises PanelBusy when Telegram is rate-limiting / timing out - the old panel is then left untouched.
     """
     banner, text, markup = panel
     markup = _markup(markup)
@@ -395,16 +571,19 @@ async def edit(client, msg, panel):
         if not is_photo:
             try:
                 return await _flood(lambda: client.edit_message_text(
-                    msg.chat.id, msg.id, fit_blocks(titled(banner, text), TEXT_LIMIT), parse_mode=ParseMode.HTML,
+                    msg.chat.id, msg.id, compose(banner, text, TEXT_LIMIT, title=True, markup=markup), parse_mode=ParseMode.HTML,
                     reply_markup=markup, **nopreview(client.edit_message_text)))
+            except PanelBusy:
+                raise
             except Exception as e:
-                if "MESSAGE_NOT_MODIFIED" in str(e).upper().replace(" ", "_"):
+                if _not_modified(e):
                     return msg
+                if _is_transient(e):
+                    raise PanelBusy(0, str(e)[:100]) from e
                 print(f"[UI Info] text edit failed, sending a new message: {e}")
-        await _delete(client, msg)
-        return await send(client, msg.chat.id, panel)
+        return await _replace(client, msg, panel)
 
-    caption = _caption(pic, banner, text)
+    caption = _caption(pic, banner, text, markup)
     if is_photo:
         try:
             same = _SHOWN.get((msg.chat.id, msg.id)) == pic.key
@@ -418,15 +597,18 @@ async def edit(client, msg, panel):
                 _learn(out, pic)
             _SHOWN[(msg.chat.id, msg.id)] = pic.key
             return out
+        except PanelBusy:
+            raise
         except Exception as e:
-            if "MESSAGE_NOT_MODIFIED" in str(e).upper().replace(" ", "_"):
+            if _not_modified(e):
                 _SHOWN[(msg.chat.id, msg.id)] = pic.key
                 return msg
+            if _is_transient(e):
+                raise PanelBusy(0, str(e)[:100]) from e
             print(f"[UI Info] photo edit failed, sending a new panel: {e}")
             if pic.value:
                 _forget_cached(pic)
-    await _delete(client, msg)
-    return await send(client, msg.chat.id, panel)
+    return await _replace(client, msg, panel)
 
 
 async def show(client, target, panel):
