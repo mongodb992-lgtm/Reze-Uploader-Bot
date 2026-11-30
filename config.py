@@ -141,6 +141,19 @@ class Config:
     SELF_PING = (os.getenv("SELF_PING", "false") or "false").strip().lower() in ("1", "true", "yes", "on")
     SELF_PING_URL = (os.getenv("SELF_PING_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip()
 
+    # =========================================================================
+    # 7. SPEED (no more hanging buttons) & LOOK
+    # =========================================================================
+
+    # How many Telegram updates (commands / button taps) the bot may process AT THE SAME TIME.
+    # Pyrogram's default is only ~8 on a small server: a few slow actions then make every other button look dead.
+    # 32 is a safe default (these tasks mostly wait for the network, they cost almost no CPU). Allowed: 8 - 64.
+    HANDLER_WORKERS = max(8, min(64, _env_int("HANDLER_WORKERS", 32)))
+
+    # Boxed small-caps look ("ᴀɴɪᴍᴇ ᴅᴇᴛᴀɪʟꜱ" inside quote boxes) for every message of the controller bot.
+    # true = on (default) | false = old plain look. Can also be switched inside the bot (Settings panel).
+    FANCY_UI = (os.getenv("FANCY_UI", "true") or "true").strip().lower() not in ("0", "false", "no", "off")
+
 
 # Validation Check: Start hone se pehle check karega ki koi zaroori token chhoot toh nahi gaya
 def validate_config():
