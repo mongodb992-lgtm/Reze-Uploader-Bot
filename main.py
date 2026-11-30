@@ -3,6 +3,8 @@ import sys
 import aiohttp
 from aiohttp import web
 from pyrogram import Client, idle
+from pyrogram.enums import ParseMode
+import fancy
 from config import Config, validate_config
 from database import db
 from storage import store
@@ -102,18 +104,24 @@ async def main():
         api_id=Config.API_ID,
         api_hash=Config.API_HASH,
         bot_token=Config.BOT_TOKEN,
-        in_memory=True
+        in_memory=True,
+        workers=Config.HANDLER_WORKERS,   # many taps/commands at once: a few slow actions must not make buttons look dead
     )
+    # NEW DESIGN: everything the controller bot sends to the owner (DM + log channel) gets boxes / small caps (fancy.py).
+    # Channel posts and the userbot are never touched. Switch: Settings -> Panel & Look -> New Design.
+    fancy.install(bot_app, enabled=db.get_fancy_ui, extra_chats=lambda: [db.get_log_channel()])
 
     user_app = Client(
         name="pro_automation_userbot",
         api_id=Config.API_ID,
         api_hash=Config.API_HASH,
         session_string=Config.STRING_SESSION,
-        in_memory=True
+        in_memory=True,
+        workers=Config.HANDLER_WORKERS,
     )
 
     # Step 4: Dono Clients (Bot + Userbot) ko start karo
+    print(f"[Startup] Handler workers per client: {Config.HANDLER_WORKERS}")
     print("[Startup] Starting Controller Bot...")
     await bot_app.start()
     bot_me = await bot_app.get_me()
@@ -125,13 +133,24 @@ async def main():
     print(f"[Startup] Userbot Ready: {user_me.first_name} (ID: {user_me.id})")
 
     # Step 5: Database load karo (MongoDB pehle, Telegram DB channel sirf backup / migration ke liye)
+    async def _to_owner(text: str):
+        """A Markdown message to the owner: boxes (HTML) in the new design, the old text otherwise."""
+        if db.get_fancy_ui():
+            try:
+                await bot_app.send_message(Config.OWNER_ID, fancy.md_box(text), parse_mode=ParseMode.HTML)
+                return
+            except Exception as e:
+                print(f"[Fancy Warning] boxed message failed, sending the plain text: {e}")
+        await bot_app.send_message(Config.OWNER_ID, text)
+
     async def _notify_owner(text: str):
         """MongoDB down / wapas online jaise alerts owner ko bhejta hai."""
-        await bot_app.send_message(Config.OWNER_ID, text)
+        await _to_owner(text)
 
     db.alert_cb = _notify_owner
     print("[Startup] Loading Permanent Database (MongoDB / Telegram backup)...")
     await db.init_db(bot_app)
+    print(f"[Startup] New design (boxes + small caps): {'ON' if db.get_fancy_ui() else 'OFF'}")
 
     # Step 6: Saare Admin Commands (/add_anime, /add_leech, /add_rename) register karo
     register_all_handlers(bot_app, user_app)
@@ -143,8 +162,7 @@ async def main():
 
     # Step 8: Owner ko Telegram par Startup Message bhejo
     try:
-        await bot_app.send_message(
-            Config.OWNER_ID,
+        await _to_owner(
             "🟢 **Bot & Userbot Restarted Successfully!**\n\n"
             f"🤖 **Controller Bot:** @{bot_me.username}\n"
             f"👤 **Userbot Account:** `{user_me.first_name}` (`{user_me.id}`)\n"
