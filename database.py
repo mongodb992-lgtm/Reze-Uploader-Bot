@@ -18,6 +18,10 @@ INDEX_HEADER = "DATABASE_FILE_INDEX_V2\n"
 # Maximum size per JSON file part before rolling over to a new file (350 KB per part)
 MAX_PART_SIZE_BYTES = 350 * 1024
 
+# Telegram backup pacing (the bot itself never waits for it, see Database.save_db)
+TG_MIN_GAP = 3.0            # saves that arrive within this many seconds share ONE Telegram upload
+TG_UPLOAD_TIMEOUT = 120.0   # one Telegram backup may take at most this long (it is retried later)
+
 DEFAULT_POST_TEMPLATE = (
     "<blockquote><b>{title} ({season})</b></blockquote>\n"
     "╭───────────────────\n"
@@ -53,7 +57,6 @@ class Database:
         self.pinned_msg_id = None
         self.part_msg_ids = []  # Tracks message IDs of flyton_db_part1.json, part2.json, etc.
         self.cloud_sync_blocked = False  # True when the Telegram DB could not be read (protects it from being overwritten)
-        self._lock = asyncio.Lock()
 
         # --- v5: MongoDB (primary) + throttled Telegram backup ---
         self.mongo_state = "off"      # off | loaded | fresh | down
@@ -67,6 +70,22 @@ class Database:
         self._mongo_task = None
         self._base_copy = {}
         self._mongo_alerted = False
+
+        # --- v6: NON-BLOCKING saves. A slow / dead MongoDB or a Telegram FloodWait must never freeze the bot or its buttons.
+        #     save_db() writes the local file and returns at once; ONE background task pushes the newest data to MongoDB
+        #     (a burst of saves becomes one write) and ONE more task keeps the Telegram backup up to date.
+        self._flush_task = None        # the MongoDB writer
+        self._flush_wanted = False     # something was saved since the writer last looked
+        self._flush_force_tg = False   # a save asked for an immediate Telegram backup
+        self._tg_lock = None           # one Telegram upload at a time (created lazily: it belongs to the running event loop)
+        self._tg_lock_loop = None
+        self._tg_force = False         # next Telegram backup must not wait for the throttle interval
+        self._tg_dirty_since = 0.0
+        self._tg_wake = None           # wakes the sleeping uploader (set while it runs)
+        self._tg_block_until = 0.0     # Telegram FloodWait: no upload before this moment (nothing sleeps, it just waits)
+        self._tg_retry_at = 0.0        # after a failed upload: next try not before this moment (exponential back-off)
+        self._tg_fail_n = 0
+        self.tg_last_error = ""
 
         # Default database structure supporting all advanced automation features
         self.data = {
@@ -135,6 +154,7 @@ class Database:
                 "panel_pic_mode": "auto",     # auto (picture per panel) | custom (your photo) | off
                 "panel_pic_file_id": None,
                 "panel_pic_msg_id": None,
+                "fancy_ui": None,             # v6: boxed small-caps look for the bot's messages (None = follow the FANCY_UI env switch)
                 "mongo_extra": []             # Mongo URIs added from the bot panel (never exported in backups)
             }
         }
@@ -470,87 +490,269 @@ class Database:
 
     async def save_db(self, force_tg: bool = False):
         """
-        Saves everything:  local disk  ->  MongoDB (all clusters, only the changed parts)  ->  Telegram backup (throttled).
+        Saves everything:  local disk (right now)  ->  MongoDB (all clusters, only the changed parts)  ->  Telegram backup.
+
+        v6: this returns immediately. MongoDB and Telegram are written by background tasks that merge a burst of saves
+        into ONE write, so a slow / unreachable MongoDB or a Telegram FloodWait can no longer freeze commands or buttons.
+        Use `await db.flush()` where you really must wait (shutdown, restore).
         """
-        async with self._lock:
-            if len(self.data.get("completed_eps", [])) > 5000:
-                self.data["completed_eps"] = self.data["completed_eps"][-5000:]
+        if len(self.data.get("completed_eps", [])) > 5000:
+            self.data["completed_eps"] = self.data["completed_eps"][-5000:]
+        self._save_local()
+        self._request_flush(force_tg=force_tg)
 
-            self._save_local()
+    @staticmethod
+    def _task_alive(task) -> bool:
+        """True when `task` is still running on the CURRENT event loop."""
+        try:
+            return task is not None and not task.done() and task.get_loop() is asyncio.get_running_loop()
+        except RuntimeError:
+            return False
 
-            if store.configured and not self.mongo_hold and self.mongo_state != "down":
-                try:
-                    wrote = await store.save(self.data)
-                    self.mongo_dirty = wrote == 0
-                except Exception as e:
-                    self.mongo_dirty = True
-                    print(f"[Mongo Save Warning] {e}")
+    def _mongo_writable(self) -> bool:
+        return bool(store.configured) and not self.mongo_hold and self.mongo_state != "down"
 
-            await self._tg_backup(force=force_tg)
+    def _request_flush(self, force_tg: bool = False):
+        """Asks the background writer to push the newest data to MongoDB / Telegram. Never waits."""
+        if not self._mongo_writable() and not self._tg_allowed(force_tg):
+            return                                   # nothing to write to: the local file is all there is
+        self._flush_wanted = True
+        if force_tg:
+            self._flush_force_tg = True
+        if self._task_alive(self._flush_task):
+            return                                   # the writer is busy: it will notice `_flush_wanted` when it is done
+        try:
+            self._flush_task = asyncio.get_running_loop().create_task(self._flush_runner())
+        except RuntimeError:                         # no running event loop (plain sync caller)
+            self._flush_task = None
+
+    async def _flush_runner(self):
+        """The ONE MongoDB writer. Runs while something new was saved; a burst of 50 saves costs 1-2 writes."""
+        try:
+            while self._flush_wanted:
+                self._flush_wanted = False
+                force, self._flush_force_tg = self._flush_force_tg, False
+                await self._flush_once(force)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self.mongo_dirty = True                  # the 45 s repair loop tries again
+            print(f"[DB Save Warning] {e}")
+
+    async def _flush_once(self, force_tg: bool = False):
+        if self._mongo_writable():
+            try:
+                wrote = await store.save(self.data)
+                self.mongo_dirty = wrote == 0
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self.mongo_dirty = True
+                print(f"[Mongo Save Warning] {e}")
+        self._tg_note_change(force=force_tg)
+
+    async def flush(self, timeout: float = 20.0, force_tg: bool = False) -> bool:
+        """
+        Waits (at most `timeout` seconds) until everything saved so far is in MongoDB and - with force_tg - in the
+        Telegram backup too. Only for shutdown / restore: normal saves never wait. True = everything was written.
+        """
+        deadline = time.monotonic() + max(0.1, float(timeout))
+        self._save_local()
+        ok = True
+        if self._mongo_writable():
+            self._request_flush()
+            task = self._flush_task
+            if self._task_alive(task):
+                done, _ = await asyncio.wait({task}, timeout=max(0.1, deadline - time.monotonic()))
+                ok = bool(done) and not self.mongo_dirty
+            else:
+                ok = not self.mongo_dirty
+        if force_tg and self._tg_allowed(True):
+            left = deadline - time.monotonic()
+            if left < 0.5:
+                return False
+            try:
+                ok = await asyncio.wait_for(self._tg_run_upload(lock_timeout=left), timeout=left) and ok
+            except asyncio.TimeoutError:
+                ok = False
+        return ok
 
     # ---- Telegram backup policy
     def _mongo_is_primary(self) -> bool:
         return store.enabled and not self.mongo_hold and self.mongo_state in ("loaded", "fresh")
 
-    async def _tg_backup(self, force: bool = False):
+    @staticmethod
+    def _tg_mode() -> str:
+        return Config.TG_DB_SYNC if Config.TG_DB_SYNC in ("auto", "always", "off") else "auto"
+
+    def _tg_allowed(self, force: bool = False) -> bool:
+        """May the settings be backed up to the Telegram DB channel at all right now?"""
         if not self.client or not Config.DB_CHANNEL_ID or self.cloud_sync_blocked:
-            return
-        mode = Config.TG_DB_SYNC if Config.TG_DB_SYNC in ("auto", "always", "off") else "auto"
-        if mode == "off" and not force:
-            return
-        if mode == "auto" and self._mongo_is_primary() and not force:
-            if time.time() - self._tg_last < max(60, Config.TG_DB_SYNC_INTERVAL):
-                self._tg_dirty = True
-                self._schedule_tg_trailing()
-                return
-        await self._tg_upload_state()
-        self._tg_last = time.time()
-        self._tg_dirty = False
+            return False
+        return force or self._tg_mode() != "off"
 
-    def _schedule_tg_trailing(self):
-        """One delayed Telegram backup after a burst of changes (so the LAST changes are backed up too)."""
-        if self._tg_task and not self._tg_task.done():
+    def _tg_gap(self) -> float:
+        """Minimum seconds between two Telegram backups: long when MongoDB is the main database, short otherwise."""
+        if self._tg_mode() == "auto" and self._mongo_is_primary():
+            return float(max(60, Config.TG_DB_SYNC_INTERVAL))
+        return TG_MIN_GAP
+
+    def _tg_wait_needed(self) -> float:
+        """Seconds the Telegram backup still has to wait (throttle, FloodWait, back-off). 0 = upload now."""
+        now = time.time()
+        waits = [self._tg_block_until - now]                             # a FloodWait is always respected
+        if not self._tg_force:
+            waits.append(self._tg_retry_at - now)                        # back-off after a failed upload
+            waits.append(self._tg_last + self._tg_gap() - now)           # throttle (long when MongoDB is the main database)
+            waits.append(self._tg_dirty_since + TG_MIN_GAP - now)        # let a burst of saves finish first
+        return max(0.0, *waits)
+
+    def tg_wait_left(self) -> int:
+        """Seconds until a Telegram FloodWait is over (0 = not paused). For the panel."""
+        return max(0, int(self._tg_block_until - time.time() + 0.999))
+
+    def tg_backup_state(self) -> str:
+        """One short line for the panel / diagnostics: when the Telegram backup last worked, FloodWait pause, last error."""
+        if not Config.DB_CHANNEL_ID:
+            return "no DB channel set"
+        if self.cloud_sync_blocked:
+            return "paused (Telegram data was unreadable)"
+        if self._tg_last:
+            secs = max(0, int(time.time() - self._tg_last))
+            ago = f"{secs}s" if secs < 90 else (f"{secs // 60} min" if secs < 5400 else f"{secs // 3600} h")
+            parts = [f"last OK {ago} ago"]
+        else:
+            parts = ["no backup yet since start"]
+        left = self.tg_wait_left()
+        if left:
+            parts.append(f"paused {left}s (FloodWait)")
+        elif self.tg_last_error:
+            parts.append(f"error: {self.tg_last_error[:50]}")
+        elif self._tg_dirty:
+            parts.append("changes waiting")
+        return " • ".join(parts)
+
+    def _tg_get_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._tg_lock is None or self._tg_lock_loop is not loop:
+            self._tg_lock, self._tg_lock_loop = asyncio.Lock(), loop
+        return self._tg_lock
+
+    def _tg_note_change(self, force: bool = False):
+        """Marks the Telegram backup as out of date and makes sure the background uploader is running."""
+        if not self._tg_allowed(force):
             return
+        if not self._tg_dirty:
+            self._tg_dirty = True
+            self._tg_dirty_since = time.time()
+        if force:
+            self._tg_force = True
+        self._tg_ensure_runner()
+        if force and self._tg_wake is not None:
+            self._tg_wake.set()                      # an idle uploader must not sleep through an "upload NOW"
 
-        async def _run():
-            try:
-                wait = max(5.0, self._tg_last + max(60, Config.TG_DB_SYNC_INTERVAL) - time.time())
-                await asyncio.sleep(wait)
-                async with self._lock:
-                    if self._tg_dirty and not self.cloud_sync_blocked:
-                        await self._tg_upload_state()
-                        self._tg_last = time.time()
-                        self._tg_dirty = False
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                print(f"[TG Backup Warning] {e}")
-
+    def _tg_ensure_runner(self):
+        if self._task_alive(self._tg_task):
+            return
         try:
-            self._tg_task = asyncio.get_running_loop().create_task(_run())
+            self._tg_task = asyncio.get_running_loop().create_task(self._tg_runner())
         except RuntimeError:
             self._tg_task = None
 
-    async def backup_to_telegram_now(self) -> bool:
-        """Panel button: upload the JSON backup to the DB channel right now."""
-        if not self.client or not Config.DB_CHANNEL_ID or self.cloud_sync_blocked:
-            return False
-        async with self._lock:
-            await self._tg_upload_state()
-            self._tg_last = time.time()
-            self._tg_dirty = False
-        return True
+    async def _tg_runner(self):
+        """Uploads the Telegram backup whenever it is due. Sleeping here blocks nobody: it is a background task."""
+        self._tg_wake = wake = asyncio.Event()       # created here: it belongs to this event loop
+        try:
+            while self._tg_dirty:
+                if not self._tg_allowed(self._tg_force):
+                    self._tg_dirty = False           # mode off / no channel / database protected: nothing to do
+                    break
+                wait = self._tg_wait_needed()
+                if wait > 0.05:
+                    wake.clear()
+                    try:
+                        await asyncio.wait_for(wake.wait(), timeout=min(wait, 3600.0))
+                    except asyncio.TimeoutError:
+                        pass
+                    continue                         # look again: it may be clean / forced / switched off by now
+                await self._tg_run_upload()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print(f"[TG Backup Warning] {e}")
+        finally:
+            if self._tg_wake is wake:
+                self._tg_wake = None
 
-    async def _tg_upload_state(self):
-        """Uploads / updates the `.json` part files + pinned index in the Private DB Channel (old behaviour)."""
+    async def _tg_run_upload(self, lock_timeout: float = None) -> bool:
+        """One Telegram upload, never two at the same time. False = not done (busy / FloodWait / failed)."""
+        lock = self._tg_get_lock()
+        if lock_timeout is None:
+            await lock.acquire()
+        else:
+            try:
+                await asyncio.wait_for(lock.acquire(), max(0.1, lock_timeout))
+            except asyncio.TimeoutError:
+                return False
+        try:
+            if time.time() < self._tg_block_until:   # Telegram said "wait": do not hammer it
+                return False
+            self._tg_dirty = False                   # everything saved up to now goes into this upload
+            self._tg_force = False
+            ok = await self._tg_upload_state()
+            if ok:
+                self._tg_last = time.time()
+                self._tg_fail_n = 0
+                self._tg_retry_at = 0.0
+                self.tg_last_error = ""
+            else:
+                self._tg_dirty = True
+                if time.time() >= self._tg_block_until:        # a plain failure (a FloodWait has its own timer)
+                    self._tg_fail_n += 1
+                    self._tg_retry_at = time.time() + min(900.0, 20.0 * 2 ** min(self._tg_fail_n - 1, 5))
+                if self._tg_allowed():
+                    self._tg_ensure_runner()         # retry later, by itself
+            return ok
+        finally:
+            lock.release()
+
+    async def backup_to_telegram_now(self) -> bool:
+        """Panel button: upload the JSON backup to the DB channel right now (False = could not: FloodWait / busy / error)."""
+        if not self._tg_allowed(True):
+            return False
+        return await self._tg_run_upload(lock_timeout=20.0)
+
+    async def _tg_upload_state(self) -> bool:
+        """
+        Uploads / updates the `.json` part files + pinned index in the Private DB Channel. True = all uploaded.
+        Never raises and never sleeps: a FloodWait only pauses the Telegram backup (`_tg_block_until`), the rest of the
+        bot keeps running at full speed.
+        """
+        try:
+            await asyncio.wait_for(self._tg_upload_inner(), timeout=TG_UPLOAD_TIMEOUT)
+            return True
+        except FloodWait as e:
+            wait = int(getattr(e, "value", 0) or 0) or 30
+            self._tg_block_until = time.time() + wait + 1
+            self.tg_last_error = f"FloodWait {wait}s"
+            print(f"[DB Cloud Sync] Telegram asks to wait {wait}s - the Telegram backup pauses, the bot keeps running.")
+        except asyncio.TimeoutError:
+            self.tg_last_error = f"timeout after {TG_UPLOAD_TIMEOUT:g}s"
+            print(f"[DB Cloud Sync Warning] Telegram backup took longer than {TG_UPLOAD_TIMEOUT:g}s - will retry.")
+        except Exception as e:
+            self.tg_last_error = f"{type(e).__name__}: {e}"[:200]
+            print(f"[DB Cloud Sync Warning] {e}")
+        return False
+
+    async def _tg_upload_inner(self):
         full_json_str = json.dumps(self._public_data(), indent=2, ensure_ascii=False)
         byte_parts = self._split_json_into_parts(full_json_str)
         new_part_msg_ids = list(self.part_msg_ids)
 
-        try:
-            for idx, part_bytes in enumerate(byte_parts):
-                part_num = idx + 1
-                temp_filename = f"flyton_db_part{part_num}.json"
+        for idx, part_bytes in enumerate(byte_parts):
+            part_num = idx + 1
+            temp_filename = f"flyton_db_part{part_num}.json"
+            try:
                 with open(temp_filename, "wb") as tf:
                     tf.write(part_bytes)
 
@@ -572,6 +774,8 @@ class Database:
                         )
                     except MessageNotModified:
                         pass
+                    except FloodWait:
+                        raise
                     except Exception:
                         sent_doc = await self.client.send_document(
                             chat_id=Config.DB_CHANNEL_ID,
@@ -586,60 +790,67 @@ class Database:
                         caption=caption_text
                     )
                     new_part_msg_ids.append(sent_doc.id)
-
-                if os.path.exists(temp_filename):
-                    os.remove(temp_filename)
-
-            extra_ids = [m for m in new_part_msg_ids[len(byte_parts):] if m]
-            if extra_ids:
+            finally:
                 try:
-                    await self.client.delete_messages(Config.DB_CHANNEL_ID, extra_ids)
-                except Exception as del_err:
-                    print(f"[DB Info] Could not delete old DB part messages: {del_err}")
-            self.part_msg_ids = new_part_msg_ids[:len(byte_parts)]
-
-            index_payload = INDEX_HEADER + json.dumps(
-                {
-                    "part_msg_ids": self.part_msg_ids,
-                    "total_parts": len(self.part_msg_ids),
-                    "animes_count": len(self.data.get("animes", {})),
-                    "completed_eps_count": len(self.data.get("completed_eps", []))
-                },
-                indent=2
-            )
-
-            if self.pinned_msg_id:
-                try:
-                    await self.client.edit_message_text(
-                        chat_id=Config.DB_CHANNEL_ID,
-                        message_id=self.pinned_msg_id,
-                        text=index_payload
-                    )
-                except MessageNotModified:
+                    if os.path.exists(temp_filename):
+                        os.remove(temp_filename)
+                except OSError:
                     pass
-                except Exception:
-                    pinned_msg = await self.client.send_message(Config.DB_CHANNEL_ID, index_payload)
-                    await pinned_msg.pin(disable_notification=True)
-                    self.pinned_msg_id = pinned_msg.id
-            else:
+
+        extra_ids = [m for m in new_part_msg_ids[len(byte_parts):] if m]
+        if extra_ids:
+            try:
+                await self.client.delete_messages(Config.DB_CHANNEL_ID, extra_ids)
+            except FloodWait:
+                raise
+            except Exception as del_err:
+                print(f"[DB Info] Could not delete old DB part messages: {del_err}")
+        self.part_msg_ids = new_part_msg_ids[:len(byte_parts)]
+
+        index_payload = INDEX_HEADER + json.dumps(
+            {
+                "part_msg_ids": self.part_msg_ids,
+                "total_parts": len(self.part_msg_ids),
+                "animes_count": len(self.data.get("animes", {})),
+                "completed_eps_count": len(self.data.get("completed_eps", []))
+            },
+            indent=2
+        )
+
+        if self.pinned_msg_id:
+            try:
+                await self.client.edit_message_text(
+                    chat_id=Config.DB_CHANNEL_ID,
+                    message_id=self.pinned_msg_id,
+                    text=index_payload
+                )
+            except MessageNotModified:
+                pass
+            except FloodWait:
+                raise
+            except Exception:
                 pinned_msg = await self.client.send_message(Config.DB_CHANNEL_ID, index_payload)
                 await pinned_msg.pin(disable_notification=True)
                 self.pinned_msg_id = pinned_msg.id
-
-        except FloodWait as e:
-            await asyncio.sleep(e.value)
-        except Exception as e:
-            print(f"[DB Cloud Sync Warning] {e}")
+        else:
+            pinned_msg = await self.client.send_message(Config.DB_CHANNEL_ID, index_payload)
+            await pinned_msg.pin(disable_notification=True)
+            self.pinned_msg_id = pinned_msg.id
 
     async def close(self):
-        """Called on shutdown: stop background tasks and close the Mongo connections."""
-        for task in (self._mongo_task, self._tg_task):
+        """Shutdown: one last (time-limited) save to MongoDB / Telegram, then stop the background tasks."""
+        try:
+            await self.flush(timeout=12.0, force_tg=self._tg_dirty and self._tg_allowed())
+        except Exception as e:
+            print(f"[Shutdown Warning] final database save: {e}")
+        for task in (self._mongo_task, self._tg_task, self._flush_task):
             if task and not task.done():
                 task.cancel()
         try:
             await store.close()
         except Exception:
             pass
+
 
     # =========================================================================
     # 2. MULTI-CHANNEL ANIME MAPPING & PER-ANIME POST PICTURE / THUMBNAIL
@@ -1451,6 +1662,15 @@ class Database:
         self.data["settings"]["notify_level"] = level if level in NOTIFY_LEVELS else "all"
         await self.save_db()
 
+    def get_fancy_ui(self) -> bool:
+        """Boxed small-caps look of the bot's messages. Panel switch first, then the FANCY_UI env default."""
+        v = self.data["settings"].get("fancy_ui")
+        return v if isinstance(v, bool) else bool(Config.FANCY_UI)
+
+    async def set_fancy_ui(self, enabled):
+        self.data["settings"]["fancy_ui"] = None if enabled is None else bool(enabled)
+        await self.save_db()
+
     def get_progress_bar(self) -> bool:
         return bool(self.data["settings"].get("progress_bar", True))
 
@@ -1554,7 +1774,8 @@ class Database:
         self._merge_loaded_data(loaded)
         self.cloud_sync_blocked = False  # you explicitly restored, so cloud sync may resume
         self.mongo_hold = False
-        await self.save_db(force_tg=True)
+        await self.save_db()
+        await self.flush(timeout=30.0, force_tg=True)   # a restore is the one save we wait for (time-limited)
         return True, f"Animes: {len(self.data['animes'])} • Leech groups: {len(self.data['leech_groups'])} • Rename bots: {len(self.data['rename_bots'])}"
 
 
